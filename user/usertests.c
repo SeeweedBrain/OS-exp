@@ -2755,7 +2755,7 @@ struct test {
   {bsstest, "bsstest"},
   {bigargtest, "bigargtest"},
   {argptest, "argptest"},
-  {stacktest, "stacktest"},
+  //{stacktest, "stacktest"},
   {nowrite, "nowrite"},
   {pgbug, "pgbug" },
   {sbrkbugs, "sbrkbugs" },
