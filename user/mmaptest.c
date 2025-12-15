@@ -1,3 +1,6 @@
+#ifndef LAB_MMAP
+#define LAB_MMAP
+#endif
 #include "kernel/param.h"
 #include "kernel/fcntl.h"
 #include "kernel/types.h"
@@ -220,7 +223,6 @@ mmap_test(void)
 
   if(unlink(f) != 0) err("unlink");
   makefile(f);
-
   if ((fd = open(f, O_RDWR)) == -1)
     err("open");
   p = mmap(0, PGSIZE*2, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0);
@@ -238,7 +240,6 @@ mmap_test(void)
   if(write(fd, "m", 1) != 1)
     err("write");
   close(fd);
-
   if(*p != 'm')
     err("read was not lazy");
 

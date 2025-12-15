@@ -146,6 +146,12 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  // 初始化VMA字段
+  for(int i=0; i < NMAPVMA; i++) {
+    p->mmap[i].valid = 0;
+    p->mmap[i].mapped = 0;
+  }
+
   return p;
 }
 
@@ -285,6 +291,13 @@ kfork(void)
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
 
+  for(int i = 0; i < NMAPVMA; i++) {
+    if(p->mmap[i].valid && p->mmap[i].f){
+      filedup(p->mmap[i].f);
+      np->mmap[i] = p->mmap[i];
+    }
+  }
+
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
@@ -357,6 +370,10 @@ kexit(int status)
 
   release(&wait_lock);
 
+  for(int i =0; i < NMAPVMA; i++) {
+    if(p->mmap[i].valid && p->mmap[i].mapped) 
+      uvmunmap(p->pagetable, p->mmap[i].addr, p->mmap[i].len/PGSIZE, 1);
+  }
   // Jump into the scheduler, never to return.
   sched();
   panic("zombie exit");

@@ -3,7 +3,9 @@
 // Mostly argument checking, since we don't trust
 // user code, and calls into file.c and fs.c.
 //
-
+#ifndef LAB_MMAP
+#define LAB_MMAP
+#endif
 #include "types.h"
 #include "riscv.h"
 #include "defs.h"
@@ -15,6 +17,7 @@
 #include "sleeplock.h"
 #include "file.h"
 #include "fcntl.h"
+#include "memlayout.h"
 
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
@@ -502,4 +505,149 @@ sys_pipe(void)
     return -1;
   }
   return 0;
+}
+
+void sort_vmas(struct vma m[]) {
+  for(int i = 0; i < NMAPVMA-1; i++){
+    for(int j = 0; j < NMAPVMA -1 -i; j++){
+      if(m[j+1].valid==0) continue;
+      if(m[j].valid==0 || m[j].addr < m[j+1].addr) { // 让addr靠近TRAPFRAME、valid=1的排在前面
+        struct vma tmp = m[j];
+        m[j] = m[j+1];
+        m[j+1] = tmp;
+      }
+    }
+  }
+}
+
+int
+find_freeidx(struct vma m[], uint64 len){
+  uint64 top = TRAPFRAME;
+  sort_vmas(m);
+
+  for(int i = 0; i < NMAPVMA; i++){
+    if(m[i].valid==0) return i;
+    uint64 gap = top - (m[i].addr+m[i].len);
+    if(gap >= len) 
+      return i;
+    top = m[i].addr;
+  }
+
+  return -1;
+}
+
+uint64
+sys_mmap(void)
+{
+  uint64 addr, len;
+  int prot, flags, fd, offset;
+
+  struct file *f;
+
+  if(argfd(4, &fd, &f) < 0) return -1;
+
+  argaddr(0, &addr);argaddr(1, &len);argint(2, &prot);argint(3, &flags);argint(5, &offset);
+
+  // 显然，当文件只读但mmap要求写入且共享会出错：
+  if(f->writable == 0 && (prot & PROT_WRITE) && (flags & MAP_SHARED)) return -1;
+
+  struct proc *p = myproc();
+
+  if(addr==0){
+    
+    int insert_idx;
+    if((insert_idx=find_freeidx(p->mmap, len))==-1) panic("mmap out of VMA");
+
+    struct vma *candidate = &p->mmap[insert_idx];
+    if(candidate->valid!=0) {
+      for(int i = NMAPVMA-2; i >= insert_idx; i--){
+        p->mmap[i+1] = p->mmap[i];
+      }
+    }
+
+    candidate->valid = 1;
+    candidate->f = f;
+    candidate->flags = flags;
+    candidate->len = len;
+    candidate->prot = prot<<1 | PTE_U;
+    candidate->addr = insert_idx?p->mmap[insert_idx-1].addr-len:TRAPFRAME-len;
+    candidate->offset = offset;
+
+    filedup(candidate->f);
+
+    return candidate->addr;
+  }
+
+  return -1;
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 va, len;
+
+  argaddr(0, &va);
+  argaddr(1, &len);
+
+  struct proc *p = myproc();
+  struct vma *m = 0;
+
+  int vma_idx;
+  for(vma_idx=0; vma_idx<NMAPVMA; vma_idx++) {
+    if(p->mmap[vma_idx].valid==1 &&
+       p->mmap[vma_idx].addr <= va && 
+       va < p->mmap[vma_idx].addr + p->mmap[vma_idx].len){
+        m = &p->mmap[vma_idx];
+        break;
+      }
+  }
+
+  if(m==0) return -1;
+
+  if(m->flags & MAP_SHARED){
+    begin_op();
+    ilock(m->f->ip);
+    uint filesize = m->f->ip->size;
+  
+    for(uint64 a = va; a < va + len; a += PGSIZE){
+      uint64 foff = m->offset + (a - m->addr);
+      if(foff >= filesize) continue;
+  
+      int n = (foff + PGSIZE <= filesize) ? PGSIZE : (filesize - foff);
+  
+      pte_t *pte = walk(p->pagetable, a, 0);
+      if(pte && (*pte & PTE_V)){
+        uint64 pa = PTE2PA(*pte);
+        if(writei(m->f->ip, 0, pa, foff, n) != n)
+          panic("writei");
+      }
+    }
+  
+    iunlock(m->f->ip);
+    end_op();
+  }
+  
+
+  if(m->len <= len){
+    m->f->ref--;
+    m->f->off = 0;
+    uvmunmap(p->pagetable, va, len/PGSIZE, 1);
+
+    memset((void*)m, 0, sizeof(struct vma));
+
+    return 0;
+  } else { // 部分unmap，要么“顶头”要么“顶尾”
+    uvmunmap(p->pagetable, va, len/PGSIZE, 1);
+    if(va == m->addr){ // 顶头
+      m->len -= PGROUNDUP(len);
+      m->offset += PGROUNDUP(len);
+      m->addr += PGROUNDUP(len);
+    } else { // 顶脚
+      m->len -= PGROUNDUP(len);
+    }
+
+    return 0;
+  }
+
+  return -1;
 }

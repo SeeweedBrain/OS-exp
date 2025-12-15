@@ -7,6 +7,9 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "fs.h"
+#include "sleeplock.h"
+#include "file.h"
+#include "fcntl.h"
 
 /*
  * the kernel's page table.
@@ -455,17 +458,42 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
   uint64 mem;
   struct proc *p = myproc();
 
-  if (va >= p->sz)
-    return 0;
   va = PGROUNDDOWN(va);
+
+  int vma_idx;
+  for(vma_idx=0; vma_idx<NMAPVMA; vma_idx++) {
+    if(p->mmap[vma_idx].valid==1 &&
+       p->mmap[vma_idx].addr <= va && 
+       va < p->mmap[vma_idx].addr + p->mmap[vma_idx].len) 
+       break;
+  }
+  if (va >= p->sz && vma_idx==NMAPVMA)
+    return 0;
   if(ismapped(pagetable, va)) {
     return 0;
   }
+
   mem = (uint64) kalloc();
   if(mem == 0)
     return 0;
   memset((void *) mem, 0, PGSIZE);
-  if (mappages(p->pagetable, va, PGSIZE, mem, PTE_W|PTE_U|PTE_R) != 0) {
+  if(vma_idx==NMAPVMA) {
+    if (mappages(p->pagetable, va, PGSIZE, mem, PTE_W|PTE_U|PTE_R) != 0) {
+      kfree((void *)mem);
+      return 0;
+    }
+    return mem;
+  }
+
+  p->mmap[vma_idx].mapped = 1;
+  struct file *f = p->mmap[vma_idx].f;
+  uint64 file_offset = p->mmap[vma_idx].offset + (va - p->mmap[vma_idx].addr);
+  ilock(f->ip);
+  readi(f->ip, 0, (uint64)mem, file_offset, PGSIZE);
+  iunlock(f->ip);
+
+
+  if (mappages(p->pagetable, va, PGSIZE, mem, p->mmap[vma_idx].prot) != 0) {
     kfree((void *)mem);
     return 0;
   }

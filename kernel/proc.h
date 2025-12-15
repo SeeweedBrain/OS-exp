@@ -81,6 +81,19 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+struct vma {
+  int valid;  // 是否映射了
+  //mmap 参数
+  uint64 addr;// 映射的虚拟地址
+  uint64 len; // 要映射的字节数
+  int prot;   // 权限
+  int flags;  // 映射后是否为共享
+  int offset; // 文件开始映射的位置
+  struct file *f; // 文件描述符
+
+  int mapped; //是否是第一次访问，即是否会触发缺页
+};
+
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -104,4 +117,6 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  struct vma mmap[NMAPVMA];    // 记录mmap信息
 };
